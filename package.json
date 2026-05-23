@@ -4,7 +4,9 @@
   "description": "Twitter/X API integration for Claude Code - post tweets, read timeline, manage lists",
   "type": "module",
   "scripts": {
-    "twitter": "tsx scripts/twitter.ts"
+    "twitter": "tsx scripts/twitter.ts",
+    "test": "node --test --import tsx scripts/lib/xquik.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^22.10.7",
