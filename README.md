@@ -1,6 +1,6 @@
 # Twitter Skill
 
-A Claude Code plugin for full Twitter/X API integration with OAuth 2.0 PKCE authentication.
+A Claude Code plugin for full Twitter/X API integration with OAuth 2.0 PKCE authentication and an optional Hermes Tweet/Xquik backend.
 
 ## Features
 
@@ -8,6 +8,7 @@ A Claude Code plugin for full Twitter/X API integration with OAuth 2.0 PKCE auth
 - **Tweet Operations**: Post, delete, read tweets and timeline
 - **Engagement**: Like, unlike, retweet, unretweet
 - **Search**: Search recent tweets
+- **Hermes Tweet Backend**: Search X, read tweets, hydrate threads/replies, look up users, export followers, and gate write actions through Xquik
 - **List Management**: Create, delete, manage list members
 - **Rate Limit Tracking**: Real-time visibility into API limits
 
@@ -27,6 +28,29 @@ pnpm tsx scripts/twitter.ts auth
 pnpm tsx scripts/twitter.ts me
 ```
 
+### Optional Hermes Tweet Backend
+
+Use Hermes Tweet when a workflow needs X search, tweet/reply/thread reads, user lookup, follower export, bookmarks, trends, or account-scoped automation through Xquik instead of the Twitter OAuth backend.
+
+```bash
+export XQUIK_API_KEY=xq_your_key
+
+# Check Hermes Tweet backend configuration
+pnpm tsx scripts/twitter.ts --backend hermes-tweet check
+
+# Search and read X content
+pnpm tsx scripts/twitter.ts --backend hermes-tweet search "launch announcement" --limit 25
+pnpm tsx scripts/twitter.ts --backend hermes-tweet thread 1234567890
+pnpm tsx scripts/twitter.ts --backend hermes-tweet replies 1234567890
+
+# Account-scoped reads
+pnpm tsx scripts/twitter.ts --backend hermes-tweet --account brand_ops bookmarks
+pnpm tsx scripts/twitter.ts --backend hermes-tweet user-tweets openai --limit 20
+pnpm tsx scripts/twitter.ts --backend hermes-tweet followers openai --limit 50
+```
+
+Write actions remain opt-in. Confirm intent with the user, then set `HERMES_TWEET_ENABLE_ACTIONS=true` before running `post`, `reply`, `like`, `retweet`, `bookmark`, or delete-style commands through the Hermes Tweet backend.
+
 ## Commands
 
 ### Setup & Authentication
@@ -42,13 +66,19 @@ me [--email]                      # Get authenticated user info
 user <username>                   # Get user by username
 user-id <id>                      # Get user by ID
 users <id1,id2,...>               # Get multiple users by IDs (max 100)
+user-tweets <username> [--limit n] # Get recent tweets for a user with Hermes Tweet
+followers <username> [--limit n]   # Export followers with Hermes Tweet
+following <username> [--limit n]   # Export following with Hermes Tweet
 ```
 
 ### Tweets
 ```bash
 post "text"                       # Post a tweet
+reply <id> "text"                 # Reply through Hermes Tweet
 delete <id>                       # Delete a tweet
 tweet <id>                        # Get a single tweet
+thread <id>                       # Read a thread with Hermes Tweet
+replies <id>                      # Read replies with Hermes Tweet
 tweets                            # Get my recent tweets
 timeline                          # Get home timeline
 ```
@@ -63,8 +93,21 @@ unretweet <id>                    # Undo retweet
 
 ### Search
 ```bash
-search "query"                    # Search tweets
+search "query" [--limit n]        # Search tweets
 ```
+
+### Backend Options
+```bash
+--backend twitter                 # Use Twitter API v2 OAuth flow (default)
+--backend hermes-tweet            # Use Hermes Tweet/Xquik for reads and gated actions
+--account <handle>                # Select Xquik account for account-scoped commands
+```
+
+Hermes Tweet environment:
+- `XQUIK_API_KEY` - Required for `--backend hermes-tweet`
+- `XQUIK_BASE_URL` - Optional API base URL, defaults to `https://xquik.com`
+- `XQUIK_ACCOUNT` - Optional default account for account-scoped commands
+- `HERMES_TWEET_ENABLE_ACTIONS=true` - Required for write actions
 
 ### Lists
 ```bash

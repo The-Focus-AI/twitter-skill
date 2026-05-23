@@ -45,6 +45,17 @@ import {
   SETUP_INSTRUCTIONS,
 } from "./lib/auth.js";
 import { output, fail } from "./lib/output.js";
+import {
+  extractTweetId,
+  normalizeXquikTweet,
+  normalizeXquikTweets,
+  normalizeXquikUser,
+  normalizeXquikUsers,
+  parseBackendOptions,
+  requireXquikActionsEnabled,
+  xquikActionsEnabled,
+  xquikRequest,
+} from "./lib/xquik.js";
 import type {
   TwitterApiResponse,
   TwitterUser,
@@ -155,6 +166,153 @@ async function twitterRequest<T>(
   }
 
   return data as T;
+}
+
+// ============================================================================
+// Hermes Tweet / Xquik Backend
+// ============================================================================
+
+interface XquikBackendContext {
+  account?: string | undefined;
+}
+
+function accountQuery(context: XquikBackendContext): Record<string, string | undefined> {
+  return { account: context.account };
+}
+
+function requireTweetId(input: string | undefined, usage: string): string {
+  const id = extractTweetId(input);
+  if (!id) {
+    fail(usage);
+  }
+  return id;
+}
+
+function requireAccount(context: XquikBackendContext, usage: string): string {
+  if (!context.account) {
+    fail(`${usage} Provide --account <handle> or set XQUIK_ACCOUNT.`);
+  }
+  return context.account;
+}
+
+function withAccountBody(context: XquikBackendContext, body: Record<string, unknown>): Record<string, unknown> {
+  return context.account ? { ...body, account: context.account } : body;
+}
+
+function readCountArg(args: string[], fallback: number): number {
+  const limitIndex = args.indexOf("--limit");
+  const raw = limitIndex === -1 ? undefined : args[limitIndex + 1];
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function xquikBackendStatus(context: XquikBackendContext): Record<string, unknown> {
+  const baseUrl = process.env.XQUIK_BASE_URL || "https://xquik.com";
+  return {
+    authenticated: Boolean(process.env.XQUIK_API_KEY),
+    backend: "hermes-tweet",
+    account: context.account || null,
+    actionsEnabled: xquikActionsEnabled(),
+    baseUrl,
+  };
+}
+
+async function xquikGetTweet(id: string): Promise<Tweet> {
+  return normalizeXquikTweet(await xquikRequest("GET", `/api/v1/x/tweets/${id}`));
+}
+
+async function xquikGetThread(id: string): Promise<Tweet[]> {
+  return normalizeXquikTweets(await xquikRequest("GET", `/api/v1/x/tweets/${id}/thread`));
+}
+
+async function xquikGetReplies(id: string): Promise<Tweet[]> {
+  return normalizeXquikTweets(await xquikRequest("GET", `/api/v1/x/tweets/${id}/replies`));
+}
+
+async function xquikSearchTweets(query: string, limit: number): Promise<Tweet[]> {
+  return normalizeXquikTweets(
+    await xquikRequest("GET", "/api/v1/x/tweets/search", { query, limit })
+  );
+}
+
+async function xquikGetUser(identifier: string): Promise<TwitterUser> {
+  return normalizeXquikUser(await xquikRequest("GET", `/api/v1/x/users/${identifier.replace(/^@/, "")}`));
+}
+
+async function xquikGetUsers(identifiers: string[]): Promise<TwitterUser[]> {
+  const users = await Promise.all(identifiers.map((identifier) => xquikGetUser(identifier)));
+  return users.filter((user) => user.id || user.username);
+}
+
+async function xquikGetUserTweets(identifier: string, limit: number): Promise<Tweet[]> {
+  return normalizeXquikTweets(
+    await xquikRequest("GET", `/api/v1/x/users/${identifier.replace(/^@/, "")}/tweets`, { limit })
+  );
+}
+
+async function xquikGetFollowers(identifier: string, limit: number): Promise<TwitterUser[]> {
+  return normalizeXquikUsers(
+    await xquikRequest("GET", `/api/v1/x/users/${identifier.replace(/^@/, "")}/followers`, { limit })
+  );
+}
+
+async function xquikGetFollowing(identifier: string, limit: number): Promise<TwitterUser[]> {
+  return normalizeXquikUsers(
+    await xquikRequest("GET", `/api/v1/x/users/${identifier.replace(/^@/, "")}/following`, { limit })
+  );
+}
+
+async function xquikGetTweetRetweeters(tweetId: string, limit: number): Promise<TwitterUser[]> {
+  return normalizeXquikUsers(
+    await xquikRequest("GET", `/api/v1/x/tweets/${tweetId}/retweeters`, { limit })
+  );
+}
+
+async function xquikGetBookmarks(context: XquikBackendContext, limit: number): Promise<{ tweets: Tweet[] }> {
+  return {
+    tweets: normalizeXquikTweets(
+      await xquikRequest("GET", "/api/v1/x/bookmarks", { ...accountQuery(context), limit })
+    ),
+  };
+}
+
+async function xquikGetTimeline(context: XquikBackendContext, limit: number): Promise<Tweet[]> {
+  return normalizeXquikTweets(
+    await xquikRequest("GET", "/api/v1/x/timeline", { ...accountQuery(context), limit })
+  );
+}
+
+async function xquikGetTrends(context: XquikBackendContext): Promise<unknown> {
+  return xquikRequest("GET", "/api/v1/x/trends", accountQuery(context));
+}
+
+async function xquikPostTweet(text: string, context: XquikBackendContext): Promise<Tweet> {
+  requireXquikActionsEnabled();
+  return normalizeXquikTweet(
+    await xquikRequest("POST", "/api/v1/x/tweets", undefined, withAccountBody(context, { text }))
+  );
+}
+
+async function xquikReplyToTweet(tweetId: string, text: string, context: XquikBackendContext): Promise<Tweet> {
+  requireXquikActionsEnabled();
+  return normalizeXquikTweet(
+    await xquikRequest("POST", `/api/v1/x/tweets/${tweetId}/replies`, undefined, withAccountBody(context, { text }))
+  );
+}
+
+async function xquikTweetAction(
+  action: "like" | "unlike" | "retweet" | "unretweet" | "bookmark" | "unbookmark" | "delete",
+  tweetId: string,
+  context: XquikBackendContext
+): Promise<Record<string, unknown>> {
+  requireXquikActionsEnabled();
+  const method = ["unlike", "unretweet", "unbookmark", "delete"].includes(action) ? "DELETE" : "POST";
+  const suffix = action === "delete" ? "" : `/${action.replace(/^un/, "")}`;
+  return xquikRequest(
+    method,
+    `/api/v1/x/tweets/${tweetId}${suffix}`,
+    accountQuery(context)
+  );
 }
 
 // ============================================================================
@@ -818,6 +976,7 @@ Twitter CLI - Full Twitter/X API integration
 
 Usage:
   pnpm tsx scripts/twitter.ts <command> [options]
+  pnpm tsx scripts/twitter.ts --backend hermes-tweet <command> [options]
 
 Setup & Authentication:
   setup                             Configure API credentials (1Password or manual)
@@ -830,11 +989,17 @@ User:
   user <username>                   Get user by username
   user-id <id>                      Get user by ID
   users <id1,id2,...>               Get multiple users by IDs (max 100)
+  user-tweets <username> [--limit n] Get recent tweets for a user
+  followers <username> [--limit n]   Get a user's followers
+  following <username> [--limit n]   Get users followed by a user
 
 Tweets:
   post "text"                       Post a tweet
+  reply <id> "text"                 Reply to a tweet (Hermes Tweet backend)
   delete <id>                       Delete a tweet
   tweet <id>                        Get a single tweet
+  thread <id>                       Read a tweet thread (Hermes Tweet backend)
+  replies <id>                      Read tweet replies (Hermes Tweet backend)
   tweets                            Get my recent tweets
   timeline                          Get home timeline
 
@@ -852,7 +1017,7 @@ Bookmarks:
   bookmarks-archive [path]          Generate navigable HTML archive (default: bookmarks-archive.html)
 
 Search:
-  search "query"                    Search tweets
+  search "query" [--limit n]        Search tweets
 
 Trends:
   trends                            Get personalized trending topics (requires X Premium)
@@ -867,16 +1032,46 @@ Lists:
   list-create "name" [--description "desc"] [--private]
                                     Create a new list
   list-delete <id>                  Delete a list
+
+Backend:
+  --backend twitter                 Use Twitter API v2 OAuth flow (default)
+  --backend hermes-tweet            Use Hermes Tweet/Xquik for X search, reads, and gated actions
+  --account <handle>                Select the Xquik account for account-scoped reads or actions
+
+Hermes Tweet environment:
+  XQUIK_API_KEY                     Required for --backend hermes-tweet
+  XQUIK_BASE_URL                    Optional API base URL, defaults to https://xquik.com
+  XQUIK_ACCOUNT                     Optional default account for account-scoped commands
+  HERMES_TWEET_ENABLE_ACTIONS=true  Required before write actions route through Hermes Tweet
 `);
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+  const backendOptions = parseBackendOptions(process.argv.slice(2));
+  const args = backendOptions.args;
+  const useXquik = backendOptions.backend === "xquik";
+  const xquikContext: XquikBackendContext = { account: backendOptions.account };
   const command = args[0];
 
   if (!command || command === "help" || command === "--help" || command === "-h") {
     printUsage();
     process.exit(0);
+  }
+
+  const twitterOnlyCommands = new Set([
+    "auth",
+    "setup",
+    "lists",
+    "list",
+    "list-tweets",
+    "list-members",
+    "list-add",
+    "list-remove",
+    "list-create",
+    "list-delete",
+  ]);
+  if (useXquik && twitterOnlyCommands.has(command)) {
+    fail(`${command} requires --backend twitter because Hermes Tweet does not expose Twitter list or OAuth setup commands here.`);
   }
 
   try {
@@ -892,6 +1087,10 @@ async function main(): Promise<void> {
       }
 
       case "check": {
+        if (useXquik) {
+          output(xquikBackendStatus(xquikContext));
+          break;
+        }
         const status = await checkAuth();
         output(status);
         break;
@@ -905,6 +1104,11 @@ async function main(): Promise<void> {
 
       // User
       case "me": {
+        if (useXquik) {
+          const account = requireAccount(xquikContext, "Usage: me");
+          output(await xquikGetUser(account));
+          break;
+        }
         const includeEmail = args.includes("--email");
         const user = await getMe(includeEmail);
         output(user);
@@ -916,6 +1120,10 @@ async function main(): Promise<void> {
         if (!username) {
           fail("Usage: user <username>");
         }
+        if (useXquik) {
+          output(await xquikGetUser(username));
+          break;
+        }
         const user = await getUserByUsername(username.replace(/^@/, ""));
         output(user);
         break;
@@ -925,6 +1133,10 @@ async function main(): Promise<void> {
         const userId = args[1];
         if (!userId) {
           fail("Usage: user-id <id>");
+        }
+        if (useXquik) {
+          output(await xquikGetUser(userId));
+          break;
         }
         const user = await getUserById(userId);
         output(user);
@@ -937,8 +1149,48 @@ async function main(): Promise<void> {
           fail("Usage: users <id1,id2,...>");
         }
         const userIds = idsArg.split(",").map((id) => id.trim());
+        if (useXquik) {
+          output(await xquikGetUsers(userIds));
+          break;
+        }
         const users = await getUsersByIds(userIds);
         output(users);
+        break;
+      }
+
+      case "user-tweets": {
+        const username = args[1];
+        if (!username) {
+          fail("Usage: user-tweets <username> [--limit n]");
+        }
+        if (!useXquik) {
+          fail("user-tweets requires --backend hermes-tweet.");
+        }
+        output(await xquikGetUserTweets(username, readCountArg(args, 50)));
+        break;
+      }
+
+      case "followers": {
+        const username = args[1];
+        if (!username) {
+          fail("Usage: followers <username> [--limit n]");
+        }
+        if (!useXquik) {
+          fail("followers requires --backend hermes-tweet.");
+        }
+        output(await xquikGetFollowers(username, readCountArg(args, 100)));
+        break;
+      }
+
+      case "following": {
+        const username = args[1];
+        if (!username) {
+          fail("Usage: following <username> [--limit n]");
+        }
+        if (!useXquik) {
+          fail("following requires --backend hermes-tweet.");
+        }
+        output(await xquikGetFollowing(username, readCountArg(args, 100)));
         break;
       }
 
@@ -947,6 +1199,14 @@ async function main(): Promise<void> {
         const text = args[1];
         if (!text) {
           fail("Usage: post \"text\"");
+        }
+        if (useXquik) {
+          const tweet = await xquikPostTweet(text, xquikContext);
+          output({
+            ...tweet,
+            url: `https://twitter.com/i/status/${tweet.id}`,
+          });
+          break;
         }
         const tweet = await postTweet(text);
         output({
@@ -961,6 +1221,10 @@ async function main(): Promise<void> {
         if (!id) {
           fail("Usage: delete <id>");
         }
+        if (useXquik) {
+          output(await xquikTweetAction("delete", extractTweetId(id) || id, xquikContext));
+          break;
+        }
         const result = await deleteTweet(id);
         output(result);
         break;
@@ -971,18 +1235,66 @@ async function main(): Promise<void> {
         if (!id) {
           fail("Usage: tweet <id>");
         }
+        if (useXquik) {
+          output(await xquikGetTweet(extractTweetId(id) || id));
+          break;
+        }
         const tweet = await getTweet(id);
         output(tweet);
         break;
       }
 
+      case "thread": {
+        const id = requireTweetId(args[1], "Usage: thread <id>");
+        if (!useXquik) {
+          fail("thread requires --backend hermes-tweet.");
+        }
+        output(await xquikGetThread(id));
+        break;
+      }
+
+      case "replies": {
+        const id = requireTweetId(args[1], "Usage: replies <id>");
+        if (!useXquik) {
+          fail("replies requires --backend hermes-tweet.");
+        }
+        output(await xquikGetReplies(id));
+        break;
+      }
+
+      case "reply": {
+        const id = requireTweetId(args[1], "Usage: reply <id> \"text\"");
+        const text = args[2];
+        if (!text) {
+          fail("Usage: reply <id> \"text\"");
+        }
+        if (!useXquik) {
+          fail("reply requires --backend hermes-tweet.");
+        }
+        const tweet = await xquikReplyToTweet(id, text, xquikContext);
+        output({
+          ...tweet,
+          url: `https://twitter.com/i/status/${tweet.id}`,
+        });
+        break;
+      }
+
       case "tweets": {
+        if (useXquik) {
+          const account = requireAccount(xquikContext, "Usage: tweets");
+          output(await xquikGetUserTweets(account, readCountArg(args, 100)));
+          break;
+        }
         const tweets = await getMyTweets();
         output(tweets);
         break;
       }
 
       case "timeline": {
+        if (useXquik) {
+          output(await xquikGetTimeline(xquikContext, readCountArg(args, 20)));
+          break;
+        }
         const timeline = await getTimeline();
         output(timeline);
         break;
@@ -994,6 +1306,10 @@ async function main(): Promise<void> {
         if (!id) {
           fail("Usage: like <id>");
         }
+        if (useXquik) {
+          output(await xquikTweetAction("like", extractTweetId(id) || id, xquikContext));
+          break;
+        }
         const result = await likeTweet(id);
         output(result);
         break;
@@ -1003,6 +1319,10 @@ async function main(): Promise<void> {
         const id = args[1];
         if (!id) {
           fail("Usage: unlike <id>");
+        }
+        if (useXquik) {
+          output(await xquikTweetAction("unlike", extractTweetId(id) || id, xquikContext));
+          break;
         }
         const result = await unlikeTweet(id);
         output(result);
@@ -1014,6 +1334,10 @@ async function main(): Promise<void> {
         if (!id) {
           fail("Usage: retweet <id>");
         }
+        if (useXquik) {
+          output(await xquikTweetAction("retweet", extractTweetId(id) || id, xquikContext));
+          break;
+        }
         const result = await retweet(id);
         output(result);
         break;
@@ -1023,6 +1347,10 @@ async function main(): Promise<void> {
         const id = args[1];
         if (!id) {
           fail("Usage: unretweet <id>");
+        }
+        if (useXquik) {
+          output(await xquikTweetAction("unretweet", extractTweetId(id) || id, xquikContext));
+          break;
         }
         const result = await unretweet(id);
         output(result);
@@ -1034,6 +1362,10 @@ async function main(): Promise<void> {
         if (!id) {
           fail("Usage: retweeters <id>");
         }
+        if (useXquik) {
+          output(await xquikGetTweetRetweeters(extractTweetId(id) || id, readCountArg(args, 100)));
+          break;
+        }
         const users = await getTweetRetweeters(id);
         output(users);
         break;
@@ -1041,6 +1373,11 @@ async function main(): Promise<void> {
 
       // Bookmarks
       case "bookmarks": {
+        if (useXquik) {
+          const result = await xquikGetBookmarks(xquikContext, readCountArg(args, 100));
+          output({ tweets: result.tweets });
+          break;
+        }
         const result = await getBookmarks();
         output({ tweets: result.tweets, includes: result.includes });
         break;
@@ -1050,6 +1387,10 @@ async function main(): Promise<void> {
         const id = args[1];
         if (!id) {
           fail("Usage: bookmark <id>");
+        }
+        if (useXquik) {
+          output(await xquikTweetAction("bookmark", extractTweetId(id) || id, xquikContext));
+          break;
         }
         const result = await bookmarkTweet(id);
         output(result);
@@ -1061,12 +1402,19 @@ async function main(): Promise<void> {
         if (!id) {
           fail("Usage: unbookmark <id>");
         }
+        if (useXquik) {
+          output(await xquikTweetAction("unbookmark", extractTweetId(id) || id, xquikContext));
+          break;
+        }
         const result = await removeBookmark(id);
         output(result);
         break;
       }
 
       case "bookmarks-archive": {
+        if (useXquik) {
+          fail("bookmarks-archive currently uses the Twitter API backend. Use bookmarks with --backend hermes-tweet for JSON export.");
+        }
         const outPath = args[1] || "bookmarks-archive.html";
         const resolved = await generateBookmarksArchive(outPath);
         console.error(`✓ Archive written to ${resolved}`);
@@ -1080,6 +1428,10 @@ async function main(): Promise<void> {
         if (!query) {
           fail("Usage: search \"query\"");
         }
+        if (useXquik) {
+          output(await xquikSearchTweets(query, readCountArg(args, 100)));
+          break;
+        }
         const tweets = await searchTweets(query);
         output(tweets);
         break;
@@ -1087,6 +1439,10 @@ async function main(): Promise<void> {
 
       // Trends
       case "trends": {
+        if (useXquik) {
+          output(await xquikGetTrends(xquikContext));
+          break;
+        }
         const trends = await getPersonalizedTrends();
         output(trends);
         break;

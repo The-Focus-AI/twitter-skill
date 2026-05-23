@@ -1,12 +1,12 @@
 ---
 name: twitter
-description: This skill should be used when the user asks to "post a tweet", "read timeline", "check twitter", "like a tweet", "retweet", "search twitter", "manage twitter lists", "twitter auth", "get twitter user", "delete tweet", "trending topics", "what's trending", "bookmarks", "bookmark a tweet", "saved tweets", or mentions Twitter/X integration. Provides full Twitter API v2 access for posting, reading, engagement, bookmarks, and list management.
+description: This skill should be used when the user asks to "post a tweet", "read timeline", "check twitter", "like a tweet", "retweet", "search twitter", "search X", "read tweet replies", "read threads", "export followers", "manage twitter lists", "twitter auth", "get twitter user", "delete tweet", "trending topics", "what's trending", "bookmarks", "bookmark a tweet", "saved tweets", or mentions Twitter/X integration. Provides Twitter API v2 access plus an optional Hermes Tweet/Xquik backend for X search, reads, followers, bookmarks, trends, and gated write actions.
 version: 1.3.0
 ---
 
 # Twitter/X API Integration
 
-This skill provides full Twitter/X API integration through OAuth 2.0 PKCE authentication. Post tweets, read timelines, engage with content, search, view trends, and manage lists.
+This skill provides Twitter/X API integration through OAuth 2.0 PKCE authentication. Post tweets, read timelines, engage with content, search, view trends, and manage lists. It also supports an optional Hermes Tweet/Xquik backend for X search, tweet/reply/thread reads, user lookup, follower export, bookmarks, trends, and confirmation-gated write actions.
 
 ## Script Location
 
@@ -20,6 +20,12 @@ Run commands using:
 
 ```bash
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts <command> [options]
+```
+
+Use Hermes Tweet/Xquik for backend-supported X automation:
+
+```bash
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet <command> [options]
 ```
 
 ## First-Time Setup
@@ -65,6 +71,33 @@ This allows different projects to use different Twitter accounts, with a global 
 
 ## Available Commands
 
+### Backend Selection
+
+The default backend is Twitter API v2 with OAuth. Use Hermes Tweet/Xquik when the user needs X search, tweet/reply/thread reads, user lookup, follower export, bookmarks, trends, or account-scoped automation through Xquik.
+
+```bash
+# Verify Hermes Tweet configuration without calling Twitter OAuth
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet check
+
+# Search and read X content
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet search "product launch" --limit 25
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet thread 1234567890
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet replies 1234567890
+
+# Account-scoped reads
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet --account brand_ops bookmarks
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet user-tweets openai --limit 20
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet followers openai --limit 50
+```
+
+Environment:
+- `XQUIK_API_KEY`: required for `--backend hermes-tweet`
+- `XQUIK_BASE_URL`: optional API base URL, defaults to `https://xquik.com`
+- `XQUIK_ACCOUNT`: optional default account for account-scoped commands
+- `HERMES_TWEET_ENABLE_ACTIONS=true`: required before write actions route through Hermes Tweet
+
+Write actions through Hermes Tweet are disabled by default. Always confirm the exact action with the user before setting `HERMES_TWEET_ENABLE_ACTIONS=true` and running `post`, `reply`, `like`, `retweet`, `bookmark`, or delete-style commands.
+
 ### Authentication
 
 ```bash
@@ -99,6 +132,13 @@ pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts user-id 44196397
 
 # Get multiple users by IDs (max 100, comma-separated)
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts users "44196397,12,178273"
+
+# Hermes Tweet: get recent tweets for a user
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet user-tweets openai --limit 20
+
+# Hermes Tweet: export followers or following
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet followers openai --limit 50
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet following openai --limit 50
 ```
 
 **Response fields for user objects:**
@@ -125,6 +165,12 @@ pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts users "44196397,12,178273"
 # Post a new tweet
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts post "Hello from Claude Code!"
 
+# Hermes Tweet: post through Xquik after explicit confirmation
+HERMES_TWEET_ENABLE_ACTIONS=true pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet --account brand_ops post "Hello from Claude Code!"
+
+# Hermes Tweet: reply through Xquik after explicit confirmation
+HERMES_TWEET_ENABLE_ACTIONS=true pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet --account brand_ops reply 1234567890 "Thanks for sharing."
+
 # Delete a tweet
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts delete 1234567890
 ```
@@ -143,6 +189,10 @@ The skill automatically requests the `note_tweet` field. If a tweet contains lon
 ```bash
 # Get specific tweet by ID
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts tweet 1234567890
+
+# Hermes Tweet: read a thread or replies
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet thread 1234567890
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet replies 1234567890
 
 # Get my recent tweets (last 10)
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts tweets
@@ -222,6 +272,9 @@ pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts bookmarks-archive reports/book
 ```bash
 # Search recent tweets (last 7 days)
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts search "claude ai"
+
+# Hermes Tweet: search X with a limit
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts --backend hermes-tweet search "claude ai" --limit 25
 ```
 
 **Response:** Returns array of tweet objects (see Reading Tweets section). Search queries support Twitter's search operators:
