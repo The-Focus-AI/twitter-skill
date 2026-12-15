@@ -125,6 +125,12 @@ pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts users "44196397,12,178273"
 # Post a new tweet
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts post "Hello from Claude Code!"
 
+# Reply to a tweet
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts post "Reply text" --reply-to 1234567890
+
+# Post with one image (png/jpg/gif/webp, max 5 MB; needs the media.write scope: re-run auth once)
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts post "Text" --image /path/to/chart.png
+
 # Delete a tweet
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts delete 1234567890
 ```
@@ -222,6 +228,9 @@ pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts bookmarks-archive reports/book
 ```bash
 # Search recent tweets (last 7 days)
 pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts search "claude ai"
+
+# Same, reading at most 10 posts (10-100; every returned post is billed)
+pnpm tsx ${CLAUDE_PLUGIN_ROOT}/scripts/twitter.ts search "claude code lang:en -is:retweet" --max 10
 ```
 
 **Response:** Returns array of tweet objects (see Reading Tweets section). Search queries support Twitter's search operators:

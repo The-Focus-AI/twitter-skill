@@ -88,6 +88,7 @@ export const SCOPES = [
   "like.write",
   "bookmark.read",
   "bookmark.write",
+  "media.write",
   "offline.access",
 ].join(" ");
 
