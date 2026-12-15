@@ -9,7 +9,7 @@
  *   auth                          Authenticate with Twitter
  *   check                         Check authentication status
  *   me [--email]                  Get authenticated user info
- *   post "text"                   Post a tweet
+ *   post "text" [--reply-to id] [--image path]  Post a tweet
  *   delete <id>                   Delete a tweet
  *   tweet <id>                    Get a single tweet
  *   tweets                        Get my recent tweets
@@ -54,6 +54,7 @@ import type {
   PersonalizedTrend,
   PersonalizedTrendsResponse,
 } from "./lib/types.js";
+import { MAX_WEIGHTED_LENGTH, weightedLength } from "./lib/tweet-length.js";
 
 // ============================================================================
 // API Client with Rate Limit Tracking
@@ -278,10 +279,58 @@ async function getUsersByIds(userIds: string[]): Promise<TwitterUser[]> {
 // Tweet Commands
 // ============================================================================
 
-async function postTweet(text: string): Promise<Tweet> {
+const IMAGE_TYPES: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+// Simple (one-shot) upload: fine for images up to 5 MB. Needs the media.write scope.
+async function uploadImage(path: string): Promise<string> {
+  const { readFile } = await import("node:fs/promises");
+  const { basename, extname } = await import("node:path");
+  const type = IMAGE_TYPES[extname(path).slice(1).toLowerCase()];
+  if (!type) throw new Error(`Unsupported image type: ${path} (png, jpg, gif, webp)`);
+  const bytes = await readFile(path);
+  if (bytes.length > 5 * 1024 * 1024) throw new Error(`Image larger than 5 MB: ${path}`);
+
+  const form = new FormData();
+  form.append("media", new Blob([bytes], { type }), basename(path));
+  form.append("media_category", "tweet_image");
+
+  const token = await getValidAccessToken();
+  const response = await fetch(`${TWITTER_API_BASE}/media/upload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+  });
+  logRateLimit("/media/upload", parseRateLimitHeaders(response.headers));
+  const data = (await response.json()) as { data?: { id: string }; detail?: string; title?: string; errors?: Array<{ message?: string }> };
+  if (!response.ok || !data.data?.id) {
+    throw new Error(data.detail || data.title || data.errors?.[0]?.message || `Media upload failed: ${response.status}`);
+  }
+  return data.data.id;
+}
+
+async function postTweet(
+  text: string,
+  opts: { replyTo?: string; imagePath?: string } = {}
+): Promise<Tweet> {
+  const weighted = weightedLength(text);
+  if (weighted > MAX_WEIGHTED_LENGTH) {
+    throw new Error(
+      `Post is ${weighted}/${MAX_WEIGHTED_LENGTH} weighted characters (URLs count 23, characters such as € and emoji count 2); X would refuse it with a 403`
+    );
+  }
+  const body: Record<string, unknown> = { text };
+  if (opts.replyTo) body.reply = { in_reply_to_tweet_id: opts.replyTo };
+  if (opts.imagePath) body.media = { media_ids: [await uploadImage(opts.imagePath)] };
+
   const response = await twitterRequest<TwitterApiResponse<Tweet>>("/tweets", {
     method: "POST",
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(body),
   });
 
   if (!response.data) {
@@ -657,7 +706,9 @@ render();
 // Search Commands
 // ============================================================================
 
-async function searchTweets(query: string): Promise<Tweet[]> {
+async function searchTweets(query: string, maxResults: number = 100): Promise<Tweet[]> {
+  // The API accepts 10-100; every returned post is billed, so keep it small.
+  const max = Math.min(100, Math.max(10, maxResults));
   const fields = [
     "id",
     "text",
@@ -670,7 +721,7 @@ async function searchTweets(query: string): Promise<Tweet[]> {
   ];
 
   const response = await twitterRequest<SearchTweetsResponse>(
-    `/tweets/search/recent?query=${encodeURIComponent(query)}&tweet.fields=${fields.join(",")}&max_results=100`
+    `/tweets/search/recent?query=${encodeURIComponent(query)}&tweet.fields=${fields.join(",")}&max_results=${max}`
   );
 
   return response.data || [];
@@ -833,6 +884,8 @@ User:
 
 Tweets:
   post "text"                       Post a tweet
+       [--reply-to <tweet-id>]      ...as a reply to that tweet
+       [--image <path>]             ...with one image (png/jpg/gif/webp, max 5 MB)
   delete <id>                       Delete a tweet
   tweet <id>                        Get a single tweet
   tweets                            Get my recent tweets
@@ -852,7 +905,7 @@ Bookmarks:
   bookmarks-archive [path]          Generate navigable HTML archive (default: bookmarks-archive.html)
 
 Search:
-  search "query"                    Search tweets
+  search "query" [--max <10-100>]   Search tweets (last 7 days; each result is billed)
 
 Trends:
   trends                            Get personalized trending topics (requires X Premium)
@@ -946,9 +999,16 @@ async function main(): Promise<void> {
       case "post": {
         const text = args[1];
         if (!text) {
-          fail("Usage: post \"text\"");
+          fail("Usage: post \"text\" [--reply-to <tweet-id>] [--image <path>]");
         }
-        const tweet = await postTweet(text);
+        const flag = (name: string) => {
+          const i = args.indexOf(name);
+          return i > 1 ? args[i + 1] : undefined;
+        };
+        const tweet = await postTweet(text, {
+          replyTo: flag("--reply-to"),
+          imagePath: flag("--image"),
+        });
         output({
           ...tweet,
           url: `https://twitter.com/i/status/${tweet.id}`,
@@ -1078,9 +1138,10 @@ async function main(): Promise<void> {
       case "search": {
         const query = args[1];
         if (!query) {
-          fail("Usage: search \"query\"");
+          fail("Usage: search \"query\" [--max <10-100>]");
         }
-        const tweets = await searchTweets(query);
+        const maxIdx = args.indexOf("--max");
+        const tweets = await searchTweets(query, maxIdx > 1 ? parseInt(args[maxIdx + 1], 10) || 100 : 100);
         output(tweets);
         break;
       }
