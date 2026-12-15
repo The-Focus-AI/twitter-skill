@@ -54,6 +54,7 @@ import type {
   PersonalizedTrend,
   PersonalizedTrendsResponse,
 } from "./lib/types.js";
+import { MAX_WEIGHTED_LENGTH, weightedLength } from "./lib/tweet-length.js";
 
 // ============================================================================
 // API Client with Rate Limit Tracking
@@ -279,6 +280,12 @@ async function getUsersByIds(userIds: string[]): Promise<TwitterUser[]> {
 // ============================================================================
 
 async function postTweet(text: string): Promise<Tweet> {
+  const weighted = weightedLength(text);
+  if (weighted > MAX_WEIGHTED_LENGTH) {
+    throw new Error(
+      `Post is ${weighted}/${MAX_WEIGHTED_LENGTH} weighted characters (URLs count 23, characters such as € and emoji count 2); X would refuse it with a 403`
+    );
+  }
   const response = await twitterRequest<TwitterApiResponse<Tweet>>("/tweets", {
     method: "POST",
     body: JSON.stringify({ text }),
